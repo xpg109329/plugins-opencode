@@ -1,16 +1,78 @@
 # Weave（magpie-fusion）
 
 **Weave（织流）** 是把 **Fusion / Swarm / Advisor 三种多模型工作流**装进 Magpie 的
-供应商插件：每条预设对（pair）暴露一个模型 id（内置 `fusion/auto`），对里用
+供应商插件：每条预设对（pair）暴露一个模型 id（`fusion/<pair id>`，没有内置默认组合），对里用
 `workflow` 选择工作流。请求进入 Magpie 后插件在本进程内完成编排——规划、委派、
 看板、独立验收、顾问审阅——借用客户端原生工具执行读写与 shell，最后自己产出
 Anthropic Messages 响应（Anthropic 默认恒等方言，OpenAI 兼容走 `client-codec`）。
 
-- 版本：`0.15.0`（对外名称 **Weave**；仓库/包名 `magpie-fusion`、provider id
+- 版本：`0.20.1`（对外名称 **Weave**；仓库/包名 `magpie-fusion`、provider id
   `fusion`、模型前缀 `fusion/*`、数据目录 `~/.magpie-fusion` 与 SQLite 结构保持
   兼容，旧用户零迁移。）
 - 运行时：Node.js ≥ 22.5（使用内置 `node:sqlite`，零第三方依赖）
 - 许可证：Apache-2.0
+
+## 0.20.1 移除旧 auto 默认车道与关闭本地遥测（2026-12-20）
+
+- **不再内置/强制 `auto`**：`pairs.mjs` 不再要求或注入 `auto` 行；hot 文件里的
+  `pairs: []` 是合法空组合表，缺失/损坏文件在未设旧 `leadModel` 时也返回空组合表。
+  `auto` 只是普通显式 id，可编辑、可删除、无特殊徽章或不可删限制（仅旧式非 hot
+  文件仍保留旧选项 `leadModel`/`workerModel` 覆盖显式 auto 行的兼容规则）；未知或
+  已删除的模型 id 仍回落到当前第一个可用组合（组合表为空时请求返回 400：未配置
+  `leadModel`）。面板每行
+  都可删除，旧版 options 保存会清空 `leadModel`/`workerModel`，CLI 可删除任意 id；
+  三张模式卡片按实际组合统计（显式 auto 行算 Fusion）。旧版 options 保存至少保留
+  一条组合，避免写出 `[]` 意外触发「回到 pairs.json」。
+- **关闭本地遥测写入**：Weave 引擎创建 store 时默认 `telemetry:false`，不再向
+  `gateway_usage`、`gateway_worker_calls`、`gateway_receipts` 三张本地统计表写新行，
+  对应读模型返回空/全零；任务状态、事件溯源与 Swarm 看板仍照常持久化。插件仍无
+  任何外发遥测；`createFusionEngine({telemetry:true})` 可显式恢复本地统计，直接
+  `createGatewayStore` 默认仍为 `true` 以保持库 API 兼容。历史统计行不会自动删除。
+- 新增/更新测试覆盖无默认 auto、空组合表、可删除 auto 与 telemetry 默认关闭。
+
+## 0.20.0 全栈优化（2026-12-20）
+
+针对 Magpie 0.1.6912–0.1.6923 复核（该区间插件侧仅新增文件夹型插件发现 `magpie-plugin.json`，插件运行时契约、`also` 路由与协议映射无变化；0.1.6923 release 仅 TUI 渲染改动（tuidrive 屏幕读取优化）；隔离网关按最新 release 0.1.6923 实测）：
+
+- **OpenAI Responses 原生协议**：每个模型在原有 `npm: "@ai-sdk/anthropic"`（Anthropic Messages）之上声明 `also: ["@ai-sdk/openai"]`，Magpie 将 `/v1/responses` 原样 relay 到插件 `fetch`；`/v1/models` 的 `fusion/<id>.native_endpoints` 同时出现 `/v1/responses` 与 `/v1/messages`。新增 `gateway/responses-codec.mjs`：请求归一化（`instructions` / `input` / `tools` / `function_call` / `function_call_output` / `max_output_tokens`）、非流式 Responses JSON、SSE 事件流（`response.created` / `in_progress` / `output_item.*` / `content_part.*` / `output_text.*` / `function_call_arguments.*` / `completed` / `failed`，`sequence_number` 单调递增）、Responses 错误信封与取消/499/503/500 处理；方言识别优先级为显式头/body → Responses 标记 → OpenAI 标记 → 路径（`/responses`、`/chat/completions`）→ Anthropic 默认。宿主不支持 `also` 或未声明时，`/v1/responses` 仍走 Magpie 翻译回 Anthropic 的兼容路径（已实测）。不声明 `compaction` / `seals`（Weave 不实现该能力）。
+- **三模式显式面板入口**：Weave 面板顶部新增 Fusion / Swarm / Advisor 三张模式卡片：显示每模式状态（未配置 / 已保存 / 草稿）、该模式已保存或草稿组合及调用 id `fusion/<id>`，点击定位编辑；仅当该模式尚无具名组合时提供「一键创建」草稿（克隆首个可用组合或旧选项的角色模型，新 id 同面板会话内永不复用，保存后才生效）。组合行内 workflow 由下拉改为三选一分段控件；新增未保存更改提示、重置二次确认、加载中状态与窄屏布局。
+- **控制服务与引擎生命周期**：控制服务 `probeFusionService` 总超时覆盖连接/响应/慢速响应体；控制页模板结构自检、只对 JSON API 放开 `Origin: null`、错误信息脱敏、请求体中止/过大处理。引擎 `dispose()` 幂等且拒绝新租约（503）、中止活跃回合并按有界 drain 等待后强制关闭；租约在 `onSettled` 释放；配置签名包含 `leadModel` / `workerModel` / `pairs`，仅选项变化即重建引擎，路由推导缓存按签名复用；控制服务端口校验 fail-fast、元数据写失败不阻断、占用时健康探测/只读 standby、指数退避重试；流式 SSE 边界、迟到 JSON 错误、中止 499、通用 500 文案、响应头与 content-length 重算。
+- **后端可靠性**：协调器中止与逐出安全；会话桥取消判定与 CoW 下游修复；存储幂等上限、状态缓存、索引、`PAUSED` opt-in 与 `error` 列；pairs/models 缓存 revision TTL、`engineCacheKey` 防碰撞、模型刷新 close 中止；LLM SSE 增量解析改为游标扫描。
+- **验证**：见下方「测试」；隔离 Magpie 0.1.6923 真机冒烟 10/10（Anthropic 非流式/流式回归、Responses 非流式/流式、多段上游文本合并、工具调用/结果往返、流式工具调用、错误信封）。
+
+## Magpie 网关流式提交适配（0.19.0）
+
+针对 Magpie 0.1.6873（#10269）按候选遵循上游 `X-Should-Retry: false` 与远程 Magpie 会话上限（#10166）的行为：
+
+- **流式响应延迟提交**：`respond(stream: true)` 不再在 0 ms 后抢先提交 SSE 200，而是等首个真实输出字节（首个 `text_delta` / 错误响应体）或回合结束/中止。首个输出前到达的任意延迟拒绝，都会以真实 HTTP 状态码、`Retry-After` / `Retry-After-Ms` / `X-Should-Retry` 与 JSON 错误体返回给外层 Magpie，因此 #10269 的“本候选不原地重试、其他候选仍可接替”对流式请求同样生效。
+- **提交后的流边界不变**：一旦已有 SSE 输出，后续失败仍只能以流内 `event: error` 结束（无法再改状态码/响应头）；正常提交的流仍以 `event: ping` 开头，随后 `message_start` → 内容事件 → `message_stop`。
+- **等待期保活归外层网关**：首个输出前插件不再提前发 ping；Magpie 自己的 held-stream 保活（`keepHeldAfter`，未设置时默认 3 s）会在等待上游响应期间向客户端发送 SSE 注释。若宿主把 `keepHeldAfter` 设为负数（`heldNever`），客户端会等到首个真实输出或终态错误才收到字节。
+
+## Magpie 网关重试契约适配（0.18.0）
+
+针对 Magpie 0.1.6860–0.1.6870 网关的模型未服务拒答缓存（#2780）与统一重试提示：
+
+- **响应头透传**：`httpJsonFetch` 把上游响应的原始 headers 一并返回（缓冲与 SSE 流两条路径），`callMessages` 从 `Retry-After`（秒或 HTTP-date）、`Retry-After-Ms`（优先）与 `X-Should-Retry` 解析重试提示，写入 `llm_upstream_status` 的 `retryAfterMs` / `shouldRetry` / `retryHeaders`（仅白名单三项）。
+- **Lead 冷却与终态错误**：可切换失败的冷却时长取 `max(leadCooldownMs, Retry-After)`；`leadCooldownMs: 0` 仍完全关闭冷却。全部 Lead 路由失败时，终态错误保留最后一条路由的真实上游 HTTP 状态码和重试头（无状态时仍 502）。
+- **Advisor / Swarm**：Main 与 Coordinator 的终态调用失败同样把真实上游状态码与重试头写回响应；Swarm 多路由失败透传最后一条路由的状态码与重试头。
+- **Worker 重试**：有界传输重试遵循网关提示——`X-Should-Retry: false` 或正数 `Retry-After` 时不再重试；无提示的 5xx/超时/不可达仍重试一次。
+- **OpenAI 兼容方言**：`adaptResponse` 改写 JSON 错误体时保留原有响应头（含 `Retry-After` / `X-Should-Retry`），仅更新 `content-type` / 移除 `content-length`。
+- **边界**：SSE 流已启动后的错误只能以 `event: error` 结束，无法再改 HTTP 状态码/响应头；0.19.0 起首个输出前的任意延迟失败都返回带真实状态码与重试头的 JSON 错误。
+
+## Magpie 0.1.6852–0.1.6855 适配（0.16.0）
+
+- 本地化面板标题（`titles`）与登录方式标签（`labels`，zh / zh-TW / en）；清单新增内嵌 SVG `magpie.icon`，provider 配置带 `website` 官网链接（已有用户配置可覆盖）。
+- 模型条目透传 `maxContext`（仅当目录快照中主 Lead 的 `maxContext` 为正且大于该 pair 的 `limit.context` 时输出，按上下文范围钳制，否则省略）。
+- 懒加载面板尺寸监听：可选 `ResizeObserver` 观察 `documentElement`/`body` 并按帧合并回调；无 `ResizeObserver` 时不报错、保持原行为。
+- **路由与网关地址**：出站内部调用与模型目录刷新都按宿主注入的 `MAGPIE_ADDR` 定位网关（默认 `http://127.0.0.1:3425`；`0.0.0.0`/`[::]` 归一回环，非法值回落默认）。Magpie 路由组 id（`group/<id>`）可直接用作 lead/worker/verifier 模型。
+- **会话与负载**：请求头 `x-magpie-session` 透传到内部 Lead/Worker/verifier 调用，Magpie 的路由视图、会话亲和与 `stays=session` 路由组都能追踪实际执行模型；按 pair 模型 id 用 `input.magpie.load` 上报并发占用（`magpie.maxConcurrency = 2` 记 100%，空闲 0%），供「Busy models last」路由读取，宿主无该钩子或上报失败不影响请求。0.1.6854 / 0.1.6855 为宿主侧过时配置与路由视图修复，无新增插件契约字段。
+
+## Magpie 路由组适配（0.17.0）
+
+- **模型引用**：`leadModel` / `workerModel` / pair 的 `lead` / `worker` / `leadFallbacks` / Swarm `verifierModel` 接受全限定 `provider/model`、路由组引用 `group/<id>` / `auto/<model>`（支持 Magpie 的 `:<effort>` 与尾部 `[1m]` 后缀），以及 Magpie `GroupFor` 接受的裸组名/id（如 `Opus anywhere`、`opus-anywhere`）或裸模型 id（如 `glm-5.3`）。畸形斜杠形式（`dumate/`、`/x`）仍拒绝。
+- **目录元数据**：`/v1/models` 解析新增 `max_context_window` 回退（顺序 `maxContext` → `max_context` → `max_context_window`）；路由组条目按去后缀的精确 id、裸 id/名、slug、`auto-<slug>` 与显示名/slug 匹配主 Lead 的上下文、输出、`maxContext` 与输入模态，歧义时不猜测、回落默认。
+- **面板**：`/v1/models` 中的 `group/*`、`auto/*` 条目在模型下拉里集中到最前的「路由组」`optgroup`，其余仍按 provider 分组；手填与保存接受裸组名，校验/占位提示同步。
+- **自环边界**：`fusion/...`、裸 `fusion`（含 `:<effort>`/`[1m]` 后缀）仍按自环拒绝。⚠ Magpie `/v1/models` 不暴露路由组成员，插件无法在运行时判断某个路由组是否包含 `fusion/*`；若把含 Weave 模型的路由组再配成 Lead/Worker/verifier，请求会回连本插件并递归，配置时请让路由组排除 `fusion` 自身。
 
 ## 三种工作流
 
@@ -47,8 +109,8 @@ Anthropic Messages 响应（Anthropic 默认恒等方言，OpenAI 兼容走 `cli
     `allowedPaths` 机械拒绝越界步骤。
   - 工人完成后自动启动独立批次 verifier（`verifierMode: auto`）：每个 worker 的
     冻结 checks 返回 `pass` / `fix` / `needs_human`；`fix` 自动返工最多
-    `maxReverify` 次，用尽或 `needs_human` 转人工。所有工单、报告、verdict、
-    看板消息与 usage 入 SQLite。
+    `maxReverify` 次，用尽或 `needs_human` 转人工。所有工单、报告、verdict 与
+    看板消息入 SQLite；本地 usage 统计默认关闭（见 0.20.1）。
   - `swarm_finish` 门禁：无活跃 worker/verifier；任何 `failed` 需实质
     `verificationOverride`（记录仍为 failed）；可选传入 `requirements` 时逐条给出
     `{index, met, evidence}`，且 `met=true` 必须有具体证据。
@@ -67,7 +129,7 @@ Anthropic Messages 响应（Anthropic 默认恒等方言，OpenAI 兼容走 `cli
   - Advisor 请求不带任何 tools、不流式，只收到
     `<transcript>...</transcript>` 快照 + `</transcript>` 之后的阶段说明；默认
     沉默 `NO_CONCERNS`；超时/不可用 fail-open（记录 `advisor_unavailable`，绝不让
-    用户回合失败）；快照/建议有大小上限与省略标记；usage 单独记入 `advisor` 桶。
+    用户回合失败）；快照/建议有大小上限与省略标记；usage 单独记入 `advisor` 桶（本地统计默认关闭，见 0.20.1；显式开启 `telemetry:true` 时才落库）。
 
 ## 安装（Magpie 插件）
 
@@ -87,7 +149,7 @@ magpie plugin login fusion
 
 也可以在 Magpie 的 **插件 → 发现 → Unofficial, on GitHub** 里找到它直接安装
 （仓库带 `magpie-plugin` topic）。安装后
-`curl http://127.0.0.1:3425/v1/models | grep fusion` 应出现 `"id":"fusion/auto"`。
+配置至少一条组合后，`curl http://127.0.0.1:3425/v1/models | grep fusion` 应出现对应的 `"id":"fusion/<组合 id>"`（0.20.1 起没有内置 `fusion/auto`）。
 详细配置、热保存、面板与限制见
 [gateway/plugin/README.md](gateway/plugin/README.md)。
 
@@ -99,8 +161,9 @@ magpie plugin login fusion
 
 ## 配置（options）
 
-前两个选项都是**全限定 Magpie 模型 id**（`provider/model`），并按当前工作流复用为
-上表的两个模型槽：
+前两个选项都是 **Magpie 模型引用**：全限定 `provider/model`、路由组引用
+`group/<id>` / `auto/<model>`（可带 `:<effort>` / `[1m]` 后缀），或 Magpie 路由组
+裸名/id（如 `opus-anywhere` / `Opus anywhere`），并按当前工作流复用为上表的两个模型槽：
 
 | option | 含义 | 默认 |
 | --- | --- | --- |
@@ -144,19 +207,22 @@ magpie plugin login fusion
   旧文件在宽松路径回落 `fusion` 并打日志。只有非 `fusion` 行才写出 `workflow`
   字段，旧 `pairs.json`/`options.pairs` 保持字节兼容。
 - `workflowOptions` 按工作流取已知字段并钳制，未知字段忽略并打日志；`swarm` 的
-  `verifierModel` 若非空必须是 `provider/model` 且不能指向 `fusion` 自身。
+  `verifierModel` 若非空必须是可路由模型引用（`provider/model`、路由组引用或裸组名），
+  且不能指向 `fusion` 自身。
 - 工作流、归一化后的选项与解析后的 verifier 路由都进入引擎缓存签名：改动下一条
   请求即按新工作流重建 engine，在途请求继续用旧 engine 直到响应结束。
 - 模型显示名带工作流前缀：`Fusion · ...` / `Swarm · ...` / `Advisor · ...`；
-  内置 `fusion/auto` 的默认展示名仍为 `Fusion (Lead+Worker)` 以兼容旧客户端。
+  0.20.1 起不再注入默认 `auto`；模型显示名来自组合的 `name`，无名组合由解析器生成
+  `Fusion · ...` 等；空组合表不会注册任何模型。
 
 **切换方式**：
 
-1. **Weave 面板**（供应商编辑页，推荐）：每行选 Fusion / Swarm / Advisor，角色标签
-   与条件字段随之切换（Advisor 显示模式/每 N 步，Swarm 显示最大并发/验证者模型），
-   保存走热保存，下一条请求生效。
-2. **直接编辑 `~/.magpie-fusion/pairs.json`**（或 `options.pairs`），`auto` 行同样
-   支持 `workflow`/`workflowOptions`。
+1. **Weave 面板**（供应商编辑页，推荐）：顶部三张 Fusion / Swarm / Advisor
+   模式卡片可直接定位已有组合或一键创建对应模式草稿；每行用分段控件选
+   Fusion / Swarm / Advisor，角色标签与条件字段随之切换（Advisor 显示模式/每 N 步，
+   Swarm 显示最大并发/验证者模型），保存走热保存，下一条请求生效。
+2. **直接编辑 `~/.magpie-fusion/pairs.json`**（或 `options.pairs`）；任意行（显式
+   `id: "auto"` 也只是普通行）都支持 `workflow`/`workflowOptions`。
 3. **CLI**：
 
    ```bash
@@ -176,9 +242,10 @@ magpie plugin login fusion
 Coordinator + 能独立执行切片的工人（验证者可指定更强模型）；Advisor = 快 Main
 干活交付 + 强 Advisor 无工具审阅（两者价格/能力互换也可，取决于想让谁动手、谁把关）。
 
-**自环拒绝**：`lead`/`worker`/`workflowOptions.verifierModel` 及按 worker 覆盖的
-`workerModel` 中 `fusion/...` 一律拒绝，构造时与每次出站 HTTP 前都会断言；出站调用
-固定走 `http://127.0.0.1:3425`（本机 Magpie 网关），用 `node:http` 直连。
+**自环拒绝**：`lead`/`worker`/`workflowOptions.verifierModel`、`leadFallbacks` 及按
+worker 覆盖的 `workerModel` 中 `fusion/...` 或裸 `fusion`（含后缀）一律拒绝，构造时
+与每次出站 HTTP 前都会断言；出站调用按宿主 `MAGPIE_ADDR` 走本机 Magpie 网关
+（默认 `http://127.0.0.1:3425`），用 `node:http` 直连。
 
 ## 仓库布局
 
@@ -213,8 +280,11 @@ node --test test/*.test.mjs                         # 引擎/工作流层
 cd gateway/plugin && node --test test/*.test.mjs    # 插件层
 ```
 
-0.15.0 实测（2026-12-20）：引擎/工作流层 `333/333` 通过，插件层 `251/251` 通过，
-`git diff --check` 干净。
+0.20.1 实测（2026-12-20）：引擎/工作流层 `415/415` 通过，插件层 `336/336` 通过，
+`git diff --check` 干净；隔离 Magpie 0.1.6925 真机冒烟 `11/11` 通过（Anthropic 与原生
+Responses JSON/SSE、多段上游文本合并、工具往返、流式工具调用、错误信封、旧
+`fusion/auto` 不出现），隔离冒烟期间 `gateway_tasks` 有任务记录而三张本地统计表
+均为 0 行。
 
 ## 状态
 

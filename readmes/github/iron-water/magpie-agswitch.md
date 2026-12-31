@@ -134,10 +134,21 @@ lock file beside it so two plugin hosts cannot both switch.
 
 ## How it works
 
-Antigravity's `language_server.exe` reads the shared Google OAuth token from
-the Windows generic credential `gemini:antigravity` at startup, with
-`~/.gemini/antigravity-cli/antigravity-oauth-token` as a fallback. Each agy-cli
-account home stores the same JSON shape.
+Antigravity's `language_server.exe` reads the shared Google OAuth token from a
+Windows generic credential at startup. Since language server 2.43 (Antigravity
+44.x) it signs in on a **unified** track: the entry `gemini:antigravity-unified`
+while the empty flag `~/.gemini/antigravity-unified-session` is in the user's
+home, the old `gemini:antigravity` while it is not. `language_server.exe` writes
+that flag itself the moment a sign-in on the unified track succeeds, and from
+then on it never looks at the old entry again — so a switch that only wrote
+`gemini:antigravity` left the app signed out (or still on the previous
+account), which is what made switching stop working after the update.
+
+Under the keyring the file fallback is `~/.gemini/antigravity-cli/antigravity-oauth-token`
+for the old track and `…-oauth-token-unified` for the unified one. Each
+agy-cli account home stores the old JSON shape; the unified one is the same
+sign-in with `"unified": true` (and the `writer_id` of whatever saved it
+before).
 
 The page runs a local HTTP service on `127.0.0.1` (the port magpie passes). On a
 switch it:
@@ -146,8 +157,11 @@ switch it:
    windowless leftover;
 2. ends a `language_server` left behind by a crash, so the app cannot re-attach
    to the previous account;
-3. writes the chosen account's token JSON to `gemini:antigravity`;
-4. writes the CLI fallback token file;
+3. writes the chosen account's token JSON to `gemini:antigravity` **and**, with
+   `"unified": true`, to `gemini:antigravity-unified` — whichever track the app
+   is on finds its account, and the other slot is ready if the track changes;
+4. writes the CLI fallback token file, and the `-unified` one while the unified
+   flag is there;
 5. updates `agy.onboarding.lastLoginUsername` in
    `%APPDATA%\Antigravity\app_storage.json`, touching only that value;
 6. starts Antigravity and asks its language server (`GetUserStatus`) which
@@ -250,6 +264,7 @@ No build step and no runtime dependencies.
 node test/selftest.mjs                                        # parsing, refusals, version gate
 node test/auto.mjs                                            # the quota watcher's guards
 powershell -NoProfile -ExecutionPolicy Bypass -File test\consent.ps1   # app_storage rewrite
+powershell -NoProfile -ExecutionPolicy Bypass -File test\unified.ps1   # unified track and payload
 node test/smoke.mjs [email]                                   # live service, real agy probe
 ```
 
@@ -269,14 +284,17 @@ powershell -NoProfile -ExecutionPolicy Bypass -File server\switch.ps1 -Status -J
 ```
 
 reports what the app (`live`), the credential and `app_storage.json` each say,
-plus the resolved `Antigravity.exe`, without changing anything. `-List -Json`
-prints the stored accounts.
+plus the resolved `Antigravity.exe`, without changing anything. `credential` is
+the slot the app reads now, `credentialLegacy` / `credentialUnified` the two
+slots themselves and `unified` whether the unified flag file is there.
+`-List -Json` prints the stored accounts.
 
 These environment variables override paths for testing or a non-default layout:
 `AGSWITCH_ACCOUNTS_ROOT`, `AGSWITCH_APP_STORAGE`, `AGSWITCH_AGY_TOKEN`,
-`AGSWITCH_DAEMON`, `AGSWITCH_APP_EXE`, `AGSWITCH_AGY`, `AGSWITCH_CRED_TARGET`,
-`AGSWITCH_CRED_USER`; `AGSWITCH_USAGE_TIMEOUT_MS` bounds one account's usage
-read (default 60000).
+`AGSWITCH_AGY_UNIFIED_TOKEN`, `AGSWITCH_DAEMON`, `AGSWITCH_APP_EXE`, `AGSWITCH_AGY`,
+`AGSWITCH_CRED_TARGET`, `AGSWITCH_CRED_USER`, `AGSWITCH_UNIFIED_CRED_TARGET`,
+`AGSWITCH_UNIFIED_CRED_USER`, `AGSWITCH_UNIFIED_FLAG`; `AGSWITCH_USAGE_TIMEOUT_MS`
+bounds one account's usage read (default 60000).
 
 ## License
 

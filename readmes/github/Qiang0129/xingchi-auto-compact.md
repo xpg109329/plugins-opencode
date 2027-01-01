@@ -60,6 +60,17 @@ Magpie 的异步钩子 `onRequest(body, ctx)` 只提供 `protocol`、`model`、`
 - **协议提醒**：95 主要按 Responses 的计数验证；Anthropic / Chat 协议如果上游把 `tool_use` / `tool_calls` 单独计数，建议用更保守的值（如 90）或先验证。插件的 Responses 计数覆盖 reasoning、各类 tool call、`item_reference` 等，偏保守。
 - **代价提醒**：延后触发会让首次压缩前的输入更长，可能更早越过星驰 272k tokens 的双倍计费线。如果介意成本，可以把 `triggerTurns` 设回 90，或后续再加 token 阈值；当前仍按你之前的选择只按轮数触发。
 
+## 星驰拒绝历史改写时：`onlyCompaction` 模式
+
+星驰目前会对“同一会话历史被改写”的请求返回 400：`检测到会话历史回退或前缀滑窗篡改…不支持历史改写代理`。在普通请求上自动压缩会触发它（即使模型项只有 90，远未到 100 轮）；把摘要模型换成星驰模型也不能避免。
+
+开启 `onlyCompaction: true` 后：
+
+- 普通请求**原样放行**，不压缩、不改写历史；星驰看到的只是追加，不会触发该 400；
+- 只有 Codex 的 compaction 请求（`/compact` 或自动压缩，正文含 compaction 提示）才会被压缩，因此即使当时已经 100+ 轮，`/compact` 仍能通过；
+- 代价：普通请求不再自动压缩，需要你在接近 100 轮前执行 `/compact` 或 `/new`；也可以把 Codex 的 `model_auto_compact_token_limit` 调低，让 Codex 自动发起 compaction。
+- 与 `rotateSessionKey` 不同，这个模式不改会话标识，不涉及轮换 key 的封号风险。
+
 ## 安装与配置
 
 ### 可视化设置页（推荐）
@@ -162,6 +173,7 @@ sudo docker exec magpie magpie plugin add /config/magpie/plugin-src/xingchi-auto
 | `matchBy` | `"url"` | 判定方式：`url`（URL 优先，URL 未知回退名字）/ `url-only` / `provider` |
 | `xingchiUrls` | `["xingchiapi.com","gmffdx.fast1.fly"]` | 星驰 Base URL 的 host 匹配模式；支持 host 后缀、完整 URL、`*.example.com`、`*` |
 | `rotateSessionKey` | `false` | 前缀变化时轮换发往星驰的 `prompt_cache_key`，让星驰视为新会话（有星驰封号风险，默认关闭）；同一锚点内复用 |
+| `onlyCompaction` | `false` | 只压缩 compaction（`/compact`）请求，普通请求完全不改写；用于规避星驰历史改写 400 |
 | `providers` | `["weily","xingchiapi","xingchi","gmffdx-fast1"]` | 旧的 provider 名前缀列表；只在 URL 未知或 `matchBy:"provider"` 时使用 |
 | `protocols` | `["responses","anthropic","chat"]` | 支持的请求协议 |
 | `triggerTurns` | `95` | 模型项达到即压缩；允许 5–100，推荐 95（5 轮安全垫），100 仅 Responses 极限 |
@@ -191,7 +203,7 @@ sudo docker exec magpie magpie plugin add /config/magpie/plugin-src/xingchi-auto
 
 ```powershell
 cd xingchi-auto-compact
-node --test                      # 63 个单元测试（含 URL 判定、1009 场景、回环摘要、94/95 与 99/100 边界、设置页结构、模型目录、会话标识轮换）
+node --test                      # 64 个单元测试（含 URL 判定、1009 场景、回环摘要、94/95 与 99/100 边界、设置页结构、模型目录、会话标识轮换、onlyCompaction）
 node scripts/sandbox-check.mjs   # 隔离 Magpie + mock 星驰/mock 摘要的端到端测试
 node scripts/preflight.mjs       # 检查本机网关 + workbuddy-ai 摘要模型（很小的请求）
 node scripts/live-check.mjs      # 真实 weily：100 个模型项 + 标记回忆（消耗少量额度）
